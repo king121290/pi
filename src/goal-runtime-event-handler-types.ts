@@ -1,0 +1,153 @@
+import type {
+  AgentEndEvent,
+  BeforeAgentStartEvent,
+  ContextEvent,
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionEvent,
+  ExtensionHandler,
+  InputEvent,
+  InputEventResult,
+  SessionBeforeCompactEvent,
+  SessionCompactEvent,
+  SessionShutdownEvent,
+  SessionStartEvent,
+  SessionTreeEvent,
+  TurnEndEvent,
+  TurnStartEvent,
+} from "@earendil-works/pi-coding-agent";
+
+import type { GoalRuntimeState } from "./goal-runtime-state.js";
+import type { GoalStateController } from "./goal-state-controller.js";
+import type { GoalContinuationKind } from "./types.js";
+import type { AssistantErrorMessage } from "./recovery.js";
+
+export type MessageStartEvent = Extract<ExtensionEvent, { type: "message_start" }>;
+export type ToolExecutionEndEvent = Extract<ExtensionEvent, { type: "tool_execution_end" }>;
+
+export interface GoalRuntimeEventHandlers {
+  onInput: ExtensionHandler<InputEvent, InputEventResult>;
+  onContext: ExtensionHandler<ContextEvent, undefined>;
+  onSessionStart: ExtensionHandler<SessionStartEvent>;
+  onSessionTree: ExtensionHandler<SessionTreeEvent>;
+  onBeforeAgentStart: ExtensionHandler<BeforeAgentStartEvent, undefined>;
+  onMessageStart: ExtensionHandler<MessageStartEvent>;
+  onTurnStart: ExtensionHandler<TurnStartEvent>;
+  onToolExecutionEnd: ExtensionHandler<ToolExecutionEndEvent>;
+  onTurnEnd: ExtensionHandler<TurnEndEvent>;
+  onAgentEnd: ExtensionHandler<AgentEndEvent>;
+  onSessionBeforeCompact: ExtensionHandler<SessionBeforeCompactEvent>;
+  onSessionCompact: ExtensionHandler<SessionCompactEvent>;
+  onSessionShutdown: ExtensionHandler<SessionShutdownEvent>;
+}
+
+export interface GoalRuntimeStatusPort {
+  refreshUi: (ctx: ExtensionContext) => void;
+  stopStatusRefresh: () => void;
+}
+
+export interface GoalRuntimeContinuationPort {
+  clearContinuationState: () => void;
+  clearContinuationStateFor: (goalId: string) => void;
+  clearContinuationTimer: () => void;
+  requestContinuation: (ctx: ExtensionContext, kind?: GoalContinuationKind) => boolean;
+}
+
+export interface GoalAccountingPort {
+  accountProgress: (ctx: ExtensionContext, completedTurnTokens?: number) => void;
+  beginAccounting: () => void;
+}
+
+export interface RecoveryRuntimePort {
+  finishSuccessfulAssistantTurn: (
+    message: TurnEndEvent["message"],
+    ctx: ExtensionContext,
+    options: { continueGoal: boolean },
+  ) => void;
+  handlePersistentAssistantError: (message: AssistantErrorMessage, ctx: ExtensionContext) => void;
+  handleSilentContextOverflow: (ctx: ExtensionContext) => void;
+  onSessionCompact: () => void;
+  onUserInput: () => void;
+}
+
+export interface StaleQueuedWorkEffectContext {
+  status: GoalRuntimeStatusPort;
+  clearActiveAccounting: () => void;
+}
+
+export interface GoalRuntimeInputContextHandlerContext extends StaleQueuedWorkEffectContext {
+  runtimeState: Pick<GoalRuntimeState, "currentTurnIndex" | "staleQueuedWorkGuard">;
+  stateController: Pick<
+    GoalStateController,
+    "isCurrentActiveGoalId" | "persistHostOverflowUserReset"
+  >;
+  continuation: GoalRuntimeContinuationPort;
+  recoveryRuntime: Pick<RecoveryRuntimePort, "onUserInput">;
+  resetErrorRecovery: () => void;
+}
+
+export interface GoalRuntimeTurnHandlerContext extends StaleQueuedWorkEffectContext {
+  runtimeState: Pick<GoalRuntimeState, "currentTurnIndex" | "staleQueuedWorkGuard">;
+  stateController: Pick<
+    GoalStateController,
+    "beginOverflowRecovery" | "flushGoalPersistence" | "maybeFlushRuntimePersistence" | "pauseForAbort"
+  >;
+  goalAccounting: GoalAccountingPort;
+  recoveryRuntime: Pick<RecoveryRuntimePort, "finishSuccessfulAssistantTurn">;
+}
+
+export interface GoalRuntimeAgentHandlerContext extends StaleQueuedWorkEffectContext {
+  runtimeState: Pick<GoalRuntimeState, "staleQueuedWorkGuard">;
+  stateController: Pick<GoalStateController, "beginOverflowRecovery" | "flushGoalPersistence" | "pauseForAbort">;
+  continuation: Pick<GoalRuntimeContinuationPort, "requestContinuation">;
+  goalAccounting: Pick<GoalAccountingPort, "accountProgress">;
+  recoveryRuntime: Pick<
+    RecoveryRuntimePort,
+    "handlePersistentAssistantError" | "handleSilentContextOverflow"
+  >;
+  resetErrorRecovery: () => void;
+}
+
+export interface GoalRuntimeSessionHandlerContext extends StaleQueuedWorkEffectContext {
+  runtimeState: Pick<
+    GoalRuntimeState,
+    "recoveryState" | "staleQueuedWorkGuard"
+  >;
+  stateController: Pick<
+    GoalStateController,
+    "applyGoalTransition" | "flushGoalPersistence" | "getGoal" | "reloadFromSession" | "resumePausedGoal"
+  >;
+  continuation: Pick<GoalRuntimeContinuationPort, "clearContinuationTimer" | "requestContinuation">;
+  goalAccounting: GoalAccountingPort;
+  recoveryRuntime: Pick<RecoveryRuntimePort, "onSessionCompact">;
+  resetErrorRecovery: () => void;
+}
+
+export interface GoalRuntimeOverflowRecoveryContext {
+  stateController: Pick<GoalStateController, "beginOverflowRecovery">;
+  recoveryRuntime: Pick<
+    RecoveryRuntimePort,
+    "handlePersistentAssistantError" | "handleSilentContextOverflow"
+  >;
+}
+
+export interface GoalRuntimeEventContext {
+  pi: ExtensionAPI;
+  runtimeState: GoalRuntimeState;
+  stateController: GoalStateController;
+  continuation: GoalRuntimeContinuationPort;
+  goalAccounting: GoalAccountingPort;
+  recoveryRuntime: RecoveryRuntimePort;
+  status: GoalRuntimeStatusPort;
+  clearActiveAccounting: () => void;
+  resetErrorRecovery: () => void;
+}
+
+export type QueuedGoalWorkMessage = {
+  role: string;
+  customType?: string;
+  details?: unknown;
+  content?: unknown;
+};
+
+export type QueuedGoalWorkMessageIdResolver = (message: QueuedGoalWorkMessage) => string | null;

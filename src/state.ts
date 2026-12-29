@@ -1,0 +1,323 @@
+import { randomUUID } from "node:crypto";
+
+import {
+  CUSTOM_ENTRY_TYPE,
+  MAX_OBJECTIVE_CHARS,
+  type GoalCustomEntry,
+  type GoalEntrySource,
+  type GoalResult,
+  type GoalSnapshot,
+  type GoalStatus,
+  type SessionEntryLike,
+  type ThreadGoal,
+} from "./types.js";
+
+export interface ApplyUsageOptions {
+  expectedGoalId?: string | null;
+}
+
+export function unixSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+export function cloneGoal(goal: ThreadGoal): ThreadGoal {
+  return {
+    goalId: goal.goalId,
+    objective: goal.objective,
+    status: goal.status,
+    usage: { ...goal.usage },
+    createdAt: goal.createdAt,
+    updatedAt: goal.updatedAt,
+  };
+}
+
+export function goalsEquivalent(left: ThreadGoal, right: ThreadGoal): boolean {
+  return (
+    left.goalId === right.goalId &&
+    left.objective === right.objective &&
+    left.status === right.status &&
+    left.createdAt === right.createdAt &&
+    left.updatedAt === right.updatedAt &&
+    left.usage.tokensUsed === right.usage.tokensUsed &&
+    left.usage.activeSeconds === right.usage.activeSeconds
+  );
+}
+
+export function validateObjective(objective: string): string | null {
+  const trimmed = objective.trim();
+  if (trimmed.length === 0) {
+    return "Objective must not be empty.";
+  }
+  if ([...trimmed].length > MAX_OBJECTIVE_CHARS) {
+    return `Objective must be ${MAX_OBJECTIVE_CHARS} characters or fewer.`;
+  }
+  return null;
+}
+
+export function createThreadGoal(objective: string, now = unixSeconds()): ThreadGoal {
+  return {
+    goalId: randomUUID(),
+    objective: objective.trim(),
+    status: "active",
+    usage: {
+      tokensUsed: 0,
+      activeSeconds: 0,
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function setEntry(goal: ThreadGoal, source: GoalEntrySource, at = unixSeconds()): GoalCustomEntry {
+  return {
+    version: 1,
+    kind: "set",
+    source,
+    goal: cloneGoal(goal),
+    at,
+  };
+}
+
+export function clearEntry(
+  clearedGoalId: string | null,
+  source: GoalEntrySource,
+  at = unixSeconds(),
+): GoalCustomEntry {
+  return {
+    version: 1,
+    kind: "clear",
+    source,
+    clearedGoalId,
+    at,
+  };
+}
+
+export function hostOverflowCapResetEntry(active: boolean, at = unixSeconds()): GoalCustomEntry {
+  return {
+    version: 1,
+    kind: "host_overflow_cap_reset",
+    active,
+    at,
+  };
+}
+
+export function isGoalCustomEntry(data: unknown): data is GoalCustomEntry {
+  if (!data || typeof data !== "object") {
+    return false;
+  }
+  const entry = data as GoalCustomEntry;
+  if (entry.version !== 1 || typeof entry.at !== "number") {
+    return false;
+  }
+  if (entry.kind === "clear") {
+    return entry.clearedGoalId === null || typeof entry.clearedGoalId === "string";
+  }
+  if (entry.kind === "host_overflow_cap_reset") {
+    return typeof entry.active === "boolean";
+  }
+  return entry.kind === "set" && isThreadGoal(entry.goal);
+}
+
+export function isThreadGoal(goal: unknown): goal is ThreadGoal {
+  if (!goal || typeof goal !== "object") {
+    return false;
+  }
+  const candidate = goal as ThreadGoal;
+  return (
+    typeof candidate.goalId === "string" &&
+    typeof candidate.objective === "string" &&
+    isGoalStatus(candidate.status) &&
+    typeof candidate.createdAt === "number" &&
+    typeof candidate.updatedAt === "number" &&
+    candidate.usage !== undefined &&
+    typeof candidate.usage.tokensUsed === "number" &&
+    typeof candidate.usage.activeSeconds === "number"
+  );
+}
+
+export function isGoalStatus(status: unknown): status is GoalStatus {
+  return status === "active" || status === "paused" || status === "blocked" || status === "complete";
+}
+
+export function reconstructGoal(entries: Iterable<SessionEntryLike>): GoalSnapshot {
+  let goal: ThreadGoal | null = null;
+
+  for (const entry of entries) {
+    if (entry.type !== "custom" || entry.customType !== CUSTOM_ENTRY_TYPE) {
+      continue;
+    }
+    if (!isGoalCustomEntry(entry.data)) {
+      continue;
+    }
+    if (entry.data.kind === "clear") {
+      goal = null;
+    } else if (entry.data.kind === "set") {
+      goal = cloneGoal(entry.data.goal);
+    }
+  }
+
+  return { goal };
+}
+
+export function reconstructHostOverflowCapNeedsUserReset(entries: Iterable<SessionEntryLike>): boolean {
+  let needsReset = false;
+
+  for (const entry of entries) {
+    if (entry.type !== "custom" || entry.customType !== CUSTOM_ENTRY_TYPE) {
+      continue;
+    }
+    if (!isGoalCustomEntry(entry.data)) {
+      continue;
+    }
+    if (entry.data.kind === "host_overflow_cap_reset") {
+      needsReset = entry.data.active;
+    }
+  }
+
+  return needsReset;
+}
+
+export function replaceGoal(objective: string): GoalResult {
+  const objectiveError = validateObjective(objective);
+  if (objectiveError) {
+    return { ok: false, message: objectiveError, goal: null };
+  }
+
+  const goal = createThreadGoal(objective);
+  return {
+    ok: true,
+    message: "Goal set.",
+    goal,
+  };
+}
+
+export function updateGoalStatus(current: ThreadGoal | null, status: GoalStatus): GoalResult {
+  if (!current) {
+    return {
+      ok: false,
+      message: "No active goal exists.",
+      goal: null,
+    };
+  }
+
+  if (current.status === "complete") {
+    if (status === "complete") {
+      return {
+        ok: true,
+        message: "Goal already complete.",
+        goal: current,
+      };
+    }
+    return {
+      ok: false,
+      message: "Completed goals are terminal; use /goal <objective> to replace or /goal clear before changing status.",
+      goal: current,
+    };
+  }
+
+  if (status === "complete") {
+    const goal = cloneGoal(current);
+    goal.status = "complete";
+    goal.updatedAt = unixSeconds();
+    return {
+      ok: true,
+      message: "Goal marked complete.",
+      goal,
+    };
+  }
+
+  if (status === "blocked") {
+    if (current.status === "blocked") {
+      return {
+        ok: true,
+        message: "Goal already blocked.",
+        goal: current,
+      };
+    }
+    if (current.status !== "active") {
+      return {
+        ok: false,
+        message: "Only active goals can be blocked.",
+        goal: current,
+      };
+    }
+  }
+
+  if (status === "paused" && current.status !== "active") {
+    return {
+      ok: false,
+      message: "Only active goals can be paused.",
+      goal: current,
+    };
+  }
+
+  if (status === "active" && current.status !== "paused" && current.status !== "blocked") {
+    return {
+      ok: false,
+      message: "Only paused or blocked goals can be resumed.",
+      goal: current,
+    };
+  }
+
+  const goal = cloneGoal(current);
+  goal.status = status;
+  goal.updatedAt = unixSeconds();
+
+  return {
+    ok: true,
+    message: `Goal marked ${goal.status}.`,
+    goal,
+  };
+}
+
+export function applyUsage(
+  current: ThreadGoal | null,
+  tokensDelta: number,
+  activeSecondsDelta: number,
+  options: ApplyUsageOptions = {},
+): { goal: ThreadGoal | null; changed: boolean } {
+  if (!current || current.status !== "active") {
+    return { goal: current, changed: false };
+  }
+
+  if (
+    options.expectedGoalId !== undefined &&
+    options.expectedGoalId !== null &&
+    current.goalId !== options.expectedGoalId
+  ) {
+    return { goal: current, changed: false };
+  }
+
+  const tokens = Math.max(0, Math.trunc(tokensDelta));
+  const seconds = Math.max(0, Math.trunc(activeSecondsDelta));
+  if (tokens === 0 && seconds === 0) {
+    return { goal: current, changed: false };
+  }
+
+  const goal = cloneGoal(current);
+  goal.usage.tokensUsed += tokens;
+  goal.usage.activeSeconds += seconds;
+  goal.updatedAt = unixSeconds();
+
+  return { goal, changed: true };
+}
+
+export function goalWithLiveUsage(
+  current: ThreadGoal | null,
+  activeGoalId: string | null,
+  lastAccountedAt: number | null,
+  now = Date.now(),
+): ThreadGoal | null {
+  if (!current || current.status !== "active" || activeGoalId !== current.goalId || lastAccountedAt === null) {
+    return current;
+  }
+
+  const liveSeconds = Math.max(0, Math.floor((now - lastAccountedAt) / 1000));
+  if (liveSeconds === 0) {
+    return current;
+  }
+
+  const goal = cloneGoal(current);
+  goal.usage.activeSeconds += liveSeconds;
+  return goal;
+}
