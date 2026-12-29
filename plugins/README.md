@@ -4,8 +4,6 @@ Third-party pi plugins vendored as squashed git subtrees. Each keeps its own lic
 
 | Directory | Upstream | Branch |
 |-----------|----------|--------|
-| `pi-nvim` | https://github.com/carderne/pi-nvim | `main` |
-| `pi-herdr-btw` | https://github.com/oscabriel/pi-herdr-btw | `main` |
 | `pi-subagents` | https://github.com/nicobailon/pi-subagents | `main` |
 | `pi-goal` | https://github.com/kky42/pi-goal | `main` |
 | `pi-web-access` | https://github.com/nicobailon/pi-web-access | `main` |
