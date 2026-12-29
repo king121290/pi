@@ -1,0 +1,12 @@
+refs/
+node_modules/
+.pi/
+npm-debug.log*
+*.tsbuildinfo
+coverage/
+dist/
+.scratchpad.md
+.DS_Store
+
+# CueLoop local/runtime state (do not commit)
+.cueloop/
