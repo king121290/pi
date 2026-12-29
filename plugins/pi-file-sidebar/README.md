@@ -29,8 +29,16 @@ With the sidebar focused:
 
 Picked files are marked `✓`. Files with uncommitted changes are marked `M`, `A`, `D` or `?`, and a directory that contains one is marked `•`. The tree reloads after each agent run. In fullscreen mode a click selects a row, a second click picks it, and the wheel scrolls.
 
+## Layout
+
+In fullscreen mode, which is pi's default, the sidebar is a real column: the conversation, the editor and the footer narrow to make room, and get the full width back when it closes.
+
+In regular mode (`--tui-mode regular` or `"tuiMode": "regular"`) the terminal owns the scrollback and pi cannot be split, so the sidebar is drawn as an overlay over the edge of the conversation.
+
+The column is mounted by wrapping pi's layout root in an `HStack` through pi-tui's `setLayoutRoot()`. pi-tui has no getter for the current root, so the plugin reads the `layoutRoot` field behind it. If a pi update renames that field, the sidebar falls back to the overlay.
+
 ## Limits
 
-- The sidebar is an overlay: it covers the edge of the conversation instead of narrowing it.
-- It is not drawn in terminals narrower than 70 columns.
+- It is hidden in terminals narrower than 70 columns.
+- The column width is set when the sidebar opens (28% of the terminal, between 30 and 46 columns); reopen it after a large resize.
 - `alt+e` is fixed in `index.ts` (`SHORTCUT`).

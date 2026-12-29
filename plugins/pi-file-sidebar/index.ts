@@ -1,6 +1,9 @@
 /**
  * File sidebar for pi: a project file tree docked to one side of the TUI.
  *
+ * In fullscreen mode (pi's default) it is a real column: the conversation narrows to make room.
+ * In regular mode the terminal owns the scrollback, so it is drawn as an overlay over the edge.
+ *
  *   alt+e  or  /files        open the sidebar, or move focus between it and the editor
  *   /files left | right      dock side
  *   /files close             close it
@@ -17,6 +20,8 @@ import {
 	type Component,
 	decodePrintableKey,
 	fuzzyFilter,
+	HStack,
+	isViewportTUI,
 	matchesKey,
 	type OverlayHandle,
 	type OverlayOptions,
@@ -42,6 +47,16 @@ interface ThemeLike {
 	fg(color: string, text: string): string;
 	bg(color: string, text: string): string;
 	bold(text: string): string;
+}
+
+/** What the sidebar needs from whichever way it is mounted (layout column or overlay). */
+interface SidebarHost {
+	isFocused(): boolean;
+	toEditor(): void;
+	side(): Side;
+	/** Rows the sidebar occupies. */
+	height(): number;
+	close(): void;
 }
 
 interface TreeNode {
@@ -113,9 +128,7 @@ class FileSidebar implements Component {
 		private readonly theme: ThemeLike,
 		private readonly cwd: string,
 		private readonly ui: ExtensionContext["ui"],
-		private readonly getHandle: () => OverlayHandle | undefined,
-		private readonly getSide: () => Side,
-		private readonly close: () => void,
+		private readonly host: SidebarHost,
 	) {
 		void this.refresh();
 	}
@@ -356,11 +369,11 @@ class FileSidebar implements Component {
 	}
 
 	private bodyHeight(): number {
-		return sidebarHeight(this.tui.terminal.rows) - 2;
+		return this.host.height() - 2;
 	}
 
 	private toEditor(): void {
-		this.getHandle()?.unfocus();
+		this.host.toEditor();
 		this.tui.requestRender();
 	}
 
@@ -472,7 +485,7 @@ class FileSidebar implements Component {
 				void this.refresh();
 				break;
 			case "q":
-				this.close();
+				this.host.close();
 				break;
 		}
 	}
@@ -510,8 +523,8 @@ class FileSidebar implements Component {
 
 	render(width: number): string[] {
 		const theme = this.theme;
-		const focused = this.getHandle()?.isFocused() ?? false;
-		const height = sidebarHeight(this.tui.terminal.rows);
+		const focused = this.host.isFocused();
+		const height = this.host.height();
 		const body = height - 2;
 		const inner = Math.max(1, width - 1);
 		const border = theme.fg(focused ? "accent" : "borderMuted", "│");
@@ -519,7 +532,7 @@ class FileSidebar implements Component {
 			const clipped = truncateToWidth(content, inner, "…");
 			const padded = clipped + " ".repeat(Math.max(0, inner - visibleWidth(clipped)));
 			const cell = selected ? theme.bg("selectedBg", padded) : padded;
-			return this.getSide() === "left" ? cell + border : border + cell;
+			return this.host.side() === "left" ? cell + border : border + cell;
 		};
 
 		if (this.selected < this.scrollTop) this.scrollTop = this.selected;
@@ -571,12 +584,115 @@ class FileSidebar implements Component {
 	}
 }
 
+const PROBE_WIDGET = "pi-file-sidebar:probe";
+
+type FullscreenTui = TUI & {
+	setLayoutRoot(component: Component | undefined): void;
+	/** On pi's TUI class, not on the `TUI` interface. */
+	getFocusedComponent(): Component | null;
+};
+
+function fullscreenOf(tui: TUI): FullscreenTui | undefined {
+	if (!isViewportTUI(tui) || tui.mode !== "fullscreen") return undefined;
+	return typeof (tui as Partial<FullscreenTui>).getFocusedComponent === "function" ? (tui as unknown as FullscreenTui) : undefined;
+}
+
+/**
+ * Pi's current layout root. pi-tui has `setLayoutRoot()` but no getter, so this reads the field
+ * behind it; when a pi update renames it the sidebar falls back to the overlay.
+ */
+function layoutRootOf(tui: FullscreenTui): Component | undefined {
+	const root = (tui as unknown as { layoutRoot?: unknown }).layoutRoot;
+	return root && typeof (root as Component).render === "function" ? (root as Component) : undefined;
+}
+
+/** The TUI instance, which extensions only receive inside component factories. */
+function probeTui(ctx: ExtensionContext): Promise<TUI | undefined> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const settle = (tui: TUI | undefined) => {
+			if (settled) return;
+			settled = true;
+			// Removing the widget from inside its own factory would re-enter pi's widget code.
+			setTimeout(() => ctx.ui.setWidget(PROBE_WIDGET, undefined), 0);
+			resolve(tui);
+		};
+		ctx.ui.setWidget(PROBE_WIDGET, (tui) => {
+			settle(tui);
+			return { render: () => [], invalidate() {} };
+		});
+		setTimeout(() => settle(undefined), 500);
+	});
+}
+
+interface SplitMount {
+	tui: FullscreenTui;
+	wrapper: Component;
+	original: Component;
+	sidebar: FileSidebar;
+	/** What had the keyboard before the sidebar took it: pi's editor. */
+	editor: Component | null;
+	active: boolean;
+}
+
 export default function fileSidebar(pi: ExtensionAPI): void {
+	let side: Side = "right";
+	let opening = false;
+
+	// Fullscreen mode: a column in pi's layout.
+	let split: SplitMount | undefined;
+
+	// Regular mode: an overlay.
 	let panel: FileSidebar | undefined;
 	let handle: OverlayHandle | undefined;
 	let finish: (() => void) | undefined;
-	let side: Side = "right";
 	let terminal: TUI | undefined;
+
+	const splitMounted = (): boolean => split !== undefined && layoutRootOf(split.tui) === split.wrapper;
+
+	const closeSplit = () => {
+		const mount = split;
+		if (!mount) return;
+		split = undefined;
+		mount.active = false;
+		mount.sidebar.dispose();
+		if (mount.tui.getFocusedComponent() === mount.sidebar) mount.tui.setFocus(mount.editor);
+		// Only undo our own wrapper: pi replaces the root itself when the TUI mode changes.
+		if (layoutRootOf(mount.tui) === mount.wrapper) mount.tui.setLayoutRoot(mount.original);
+		mount.tui.requestRender();
+	};
+
+	const openSplit = (ctx: ExtensionContext, tui: FullscreenTui, original: Component) => {
+		const mount = { tui, original, editor: tui.getFocusedComponent(), active: true } as SplitMount;
+		const host: SidebarHost = {
+			isFocused: () => tui.getFocusedComponent() === mount.sidebar,
+			toEditor: () => tui.setFocus(mount.editor),
+			side: () => side,
+			height: () => tui.terminal.rows,
+			close: closeSplit,
+		};
+		mount.sidebar = new FileSidebar(tui, ctx.ui.theme, ctx.cwd, ctx.ui, host);
+		const main = { component: original, basis: 0, grow: 1, shrink: 1 };
+		const column = {
+			component: mount.sidebar,
+			basis: sidebarWidth(tui.terminal.columns),
+			grow: 0,
+			shrink: 0,
+			visible: ({ width }: { width: number }) => {
+				const shown = mount.active && width >= MIN_TERMINAL_WIDTH;
+				// A column hidden by a narrow terminal must not keep the keyboard.
+				if (!shown && tui.getFocusedComponent() === mount.sidebar) {
+					queueMicrotask(() => tui.setFocus(mount.editor));
+				}
+				return shown;
+			},
+		};
+		mount.wrapper = new HStack(side === "left" ? [column, main] : [main, column]);
+		split = mount;
+		tui.setLayoutRoot(mount.wrapper);
+		tui.setFocus(mount.sidebar);
+		tui.requestRender();
+	};
 
 	const overlayOptions = (): OverlayOptions => {
 		const rows = terminal?.terminal.rows ?? process.stdout.rows ?? 24;
@@ -589,17 +705,20 @@ export default function fileSidebar(pi: ExtensionAPI): void {
 		};
 	};
 
-	const closePanel = () => {
-		finish?.();
-	};
-
-	const openPanel = (ctx: ExtensionContext) => {
+	const openOverlay = (ctx: ExtensionContext) => {
 		void ctx.ui
 			.custom<void>(
 				(tui, theme, _keybindings, done) => {
 					terminal = tui;
 					finish = () => done();
-					panel = new FileSidebar(tui, theme, ctx.cwd, ctx.ui, () => handle, () => side, closePanel);
+					const host: SidebarHost = {
+						isFocused: () => handle?.isFocused() ?? false,
+						toEditor: () => handle?.unfocus(),
+						side: () => side,
+						height: () => sidebarHeight(tui.terminal.rows),
+						close: () => finish?.(),
+					};
+					panel = new FileSidebar(tui, theme, ctx.cwd, ctx.ui, host);
 					return panel;
 				},
 				{ overlay: true, overlayOptions, onHandle: (next) => (handle = next) },
@@ -612,22 +731,54 @@ export default function fileSidebar(pi: ExtensionAPI): void {
 			});
 	};
 
-	const toggle = (ctx: ExtensionContext) => {
+	const closeAll = () => {
+		closeSplit();
+		finish?.();
+	};
+
+	const open = async (ctx: ExtensionContext) => {
+		// Below this width the sidebar is not drawn, and an invisible sidebar must not take the keyboard.
+		if ((process.stdout.columns ?? 80) < MIN_TERMINAL_WIDTH) {
+			ctx.ui.notify(`File sidebar needs a terminal at least ${MIN_TERMINAL_WIDTH} columns wide`, "warning");
+			return;
+		}
+		if (opening) return;
+		opening = true;
+		try {
+			const tui = await probeTui(ctx);
+			const fullscreen = tui ? fullscreenOf(tui) : undefined;
+			const root = fullscreen ? layoutRootOf(fullscreen) : undefined;
+			if (fullscreen && root) openSplit(ctx, fullscreen, root);
+			else openOverlay(ctx);
+		} finally {
+			opening = false;
+		}
+	};
+
+	const toggle = async (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		if (!panel) {
-			// Below this width the overlay is not drawn, and an invisible sidebar must not take the keyboard.
-			if ((process.stdout.columns ?? 80) < MIN_TERMINAL_WIDTH) {
-				ctx.ui.notify(`File sidebar needs a terminal at least ${MIN_TERMINAL_WIDTH} columns wide`, "warning");
-				return;
+		// Pi dropped our wrapper (the TUI mode changed): the column is gone, start over.
+		if (split && !splitMounted()) closeSplit();
+		if (split) {
+			const { tui, sidebar } = split;
+			if (tui.getFocusedComponent() === sidebar) {
+				tui.setFocus(split.editor);
+			} else {
+				split.editor = tui.getFocusedComponent();
+				tui.setFocus(sidebar);
+				void sidebar.refresh();
 			}
-			openPanel(ctx);
-		} else if (handle?.isFocused()) {
-			handle.unfocus();
+			tui.requestRender();
+		} else if (panel) {
+			if (handle?.isFocused()) {
+				handle.unfocus();
+			} else {
+				handle?.focus();
+				void panel.refresh();
+			}
 			terminal?.requestRender();
 		} else {
-			handle?.focus();
-			void panel.refresh();
-			terminal?.requestRender();
+			await open(ctx);
 		}
 	};
 
@@ -641,23 +792,32 @@ export default function fileSidebar(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			const arg = String(args ?? "").trim().toLowerCase();
 			if (arg === "close") {
-				closePanel();
+				closeAll();
 			} else if (arg === "left" || arg === "right") {
+				const changed = side !== arg;
 				side = arg;
-				if (panel) terminal?.requestRender();
-				else toggle(ctx);
+				if (split && changed) {
+					// The column order is fixed when the layout is built.
+					closeSplit();
+					await open(ctx);
+				} else if (panel) {
+					terminal?.requestRender();
+				} else if (!split) {
+					await open(ctx);
+				}
 			} else {
-				toggle(ctx);
+				await toggle(ctx);
 			}
 		},
 	});
 
 	// Files the agent created, changed or deleted show up without a manual refresh.
 	pi.on("agent_end", async () => {
+		if (split && splitMounted()) void split.sidebar.refresh();
 		if (panel) void panel.refresh();
 	});
 
 	pi.on("session_shutdown", async () => {
-		closePanel();
+		closeAll();
 	});
 }
