@@ -1,0 +1,15 @@
+{
+	"name": "pi-file-sidebar",
+	"version": "0.1.0",
+	"private": true,
+	"description": "A project file tree docked to the side of pi's TUI, for picking files into the prompt.",
+	"type": "module",
+	"keywords": ["pi-package", "pi-extension"],
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*"
+	}
+}

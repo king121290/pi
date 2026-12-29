@@ -1,6 +1,8 @@
 # Plugins
 
-Third-party pi plugins vendored as squashed git subtrees. Each keeps its own license.
+## Third-party plugins
+
+Vendored as squashed git subtrees. Each keeps its own license.
 
 | Directory | Upstream | Branch |
 |-----------|----------|--------|
@@ -14,6 +16,12 @@ Third-party pi plugins vendored as squashed git subtrees. Each keeps its own lic
 `pi-extensions-ogulcancelik` is a collection; `pi-codex-compaction` lives under its `packages/`.
 
 This directory is not an npm workspace of the root and is outside the root lint and type-check scope.
+
+## Own plugins
+
+| Directory | What it does |
+|-----------|--------------|
+| `pi-file-sidebar` | File tree docked to the side of the TUI, for picking files into the prompt |
 
 ## Pull upstream changes
 
