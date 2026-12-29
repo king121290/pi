@@ -8,6 +8,7 @@ Third-party pi plugins vendored as squashed git subtrees. Each keeps its own lic
 | `pi-goal` | https://github.com/kky42/pi-goal | `main` |
 | `pi-web-access` | https://github.com/nicobailon/pi-web-access | `main` |
 | `pi-extensions-ogulcancelik` | https://github.com/ogulcancelik/pi-extensions | `main` |
+| `pi-processes` | https://github.com/aliou/pi-processes | `main` |
 
 `pi-extensions-ogulcancelik` is a collection; `pi-codex-compaction` lives under its `packages/`.
 
